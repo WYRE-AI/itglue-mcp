@@ -11,6 +11,17 @@
 
 ### Fixed
 
+- **`get_document` showed the assistant only the document's title.** Since the SEP-1865
+  content/structuredContent split, its text content was `Retrieved document "<name>".` and the
+  document itself sat only in `structuredContent`, which assistants such as Claude don't read. This
+  is the same failure WYREAI-527 fixed for `autotask_get_ticket_details`.
+  - The text now has that summary line followed by the document record as JSON. The UI-only
+    `_card` is left out: its sections are a preview of the same body.
+  - When IT Glue doesn't embed the body, the text says to call `list_document_sections`.
+  - Because the body is back in the text, the untrusted-content boundary wraps it again; it had been
+    wrapping only the title.
+  - `structuredContent` and the card are unchanged.
+
 - **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
   target was parsed against the client-supplied `Host` header, and a value that does not parse
   (or a target such as `//`) threw inside the request listener before authentication. The

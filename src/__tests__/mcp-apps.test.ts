@@ -298,11 +298,16 @@ describe("MCP Apps document card", () => {
 
       expect(result.isError).toBeFalsy();
       expect(mockFetch).toHaveBeenCalledTimes(1); // embedded body → no sections refetch
-      // Model-facing content is now a short text summary (SEP-1865
-      // content/structuredContent split), not a JSON dump.
-      expect(result.content[0].text).toBe(
-        'Retrieved document "Server Room Access Runbook".'
-      );
+      // Model-facing text: a summary line, then the document record as JSON
+      // (clients such as Claude read only `content`). The UI-only _card is
+      // left out of the text; it lives in structuredContent.
+      const text = result.content[0].text;
+      expect(text.startsWith('Retrieved document "Server Room Access Runbook".\n\n')).toBe(true);
+      const record = JSON.parse(text.slice(text.indexOf("\n\n") + 2));
+      expect(record.name).toBe("Server Room Access Runbook");
+      expect(record.content).toEqual([{ content: "<p>Badge in at the rear entrance.</p>" }]);
+      expect(record._card).toBeUndefined();
+      expect(text).not.toContain("list_document_sections");
       const structured = (result as { structuredContent?: Record<string, unknown> })
         .structuredContent as Record<string, unknown>;
       expect(structured).toBeDefined();
@@ -346,6 +351,8 @@ describe("MCP Apps document card", () => {
       const structured = result.structuredContent as Record<string, unknown>;
       expect(structured.id).toBe("9002");
       expect(structured._card).toBeUndefined();
+      // No embedded body: the text points the model at the sections tool.
+      expect(result.content[0].text).toContain("call list_document_sections to read it");
     });
   });
 });

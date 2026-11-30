@@ -3939,6 +3939,8 @@ describe("Document folder access (API-key-first, round-trip)", () => {
       const structured = result.structuredContent as Record<string, unknown>;
       expect(JSON.stringify(structured)).toContain("FULL_BODY_MARKER");
       expect(structured.content).toBeDefined();
+      // ...and in the text content, which is all that clients such as Claude read.
+      expect(firstText(result)).toContain("FULL_BODY_MARKER");
       expect(structured.name).toBe("00-1 READ ME");
       // Fetched from the single-document relationship endpoint.
       expect(decodedUrl(0)).toContain(

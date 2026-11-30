@@ -2752,19 +2752,27 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const doc = await client.get<Record<string, unknown>>(docPath);
         const payload: Record<string, unknown> = { ...doc };
 
+        // The model-facing text carries the document record itself: clients
+        // such as Claude read `content`, not `structuredContent`, so a
+        // title-only summary left them without the document. It is built
+        // before _card is attached, which is a UI-only preview of the same
+        // sections. When IT Glue doesn't embed the body, say where it is.
+        const docName =
+          typeof payload.name === "string" ? payload.name : `document ${documentId}`;
+        const sectionsHint = Array.isArray(payload.content)
+          ? ""
+          : "\nThe body isn't embedded in this record; call list_document_sections to read it.";
+        const text =
+          `Retrieved document "${docName}".${sectionsHint}\n\n` + JSON.stringify(payload, null, 2);
+
         // MCP Apps: attach the normalized card payload the ui:// document
         // card renders from. Best-effort — a null card just means no UI
-        // surface, and the model-visible payload is otherwise unchanged.
+        // surface. structuredContent (SEP-1865) carries the payload with _card.
         const card = await buildDocumentCard(payload, client);
         if (card) payload._card = card;
 
-        // MCP Apps (SEP-1865): the model-facing content is a short text
-        // summary; the full JSON payload (including _card) lives in
-        // structuredContent so it isn't duplicated into the LLM context.
-        const docName =
-          typeof payload.name === "string" ? payload.name : `document ${documentId}`;
         return {
-          content: [{ type: "text", text: `Retrieved document "${docName}".` }],
+          content: [{ type: "text", text }],
           structuredContent: payload,
         };
       }
