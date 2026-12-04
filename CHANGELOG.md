@@ -1,5 +1,42 @@
 ## [Unreleased]
 
+### Changed
+
+- **`get_document` no longer needs `organization_id`.** Without it the document is read with
+  IT Glue's `GET /documents/:id`, which returns the same fields as the nested route (name,
+  `organizationId` and `organizationName`, folder, sections and published dates), so a caller
+  that has only a document ID can show what it is and whose it is. With `organization_id` the
+  nested `/organizations/:organization_id/relationships/documents/:id` route is still used.
+  Both IDs must be positive integers; anything else is refused before a request is sent.
+
+### Fixed
+
+- **`get_document` showed the assistant only the document's title.** Since the SEP-1865
+  content/structuredContent split, its text content was `Retrieved document "<name>".` and the
+  document itself sat only in `structuredContent`, which assistants such as Claude don't read. This
+  is the same failure WYREAI-527 fixed for `autotask_get_ticket_details`.
+  - The text now has that summary line followed by the document record as JSON. The UI-only
+    `_card` is left out: its sections are a preview of the same body.
+  - When IT Glue doesn't embed the body, the text says to call `list_document_sections`.
+  - Because the body is back in the text, the untrusted-content boundary wraps it again; it had been
+    wrapping only the title.
+  - `structuredContent` and the card are unchanged.
+
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
+
+- **`search_documents` returned every document for a name search.** With the folder-inclusive
+  listing (`filter[document_folder_id]=null`), IT Glue ignores `filter[name]` and returns every
+  document in the organization. The handler only fell back to its client-side "contains"
+  match when the response was empty, so the whole unfiltered list was returned as the search
+  result. It now also falls back when any returned document name does not contain the requested
+  name (`nameFilterWasIgnored`). An honoured exact match still returns without a second request.
+  The choice between IT Glue's paging and the fallback's paging is made from page 1 for every
+  page of a search, so paging never mixes the two (a later page fetches page 1 once more to decide).
+
 ### Security
 
 - **Cross-tenant elicitation/confirmation misroute (gateway mode).** The

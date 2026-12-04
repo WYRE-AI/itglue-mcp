@@ -910,6 +910,26 @@ export interface NameFallbackResult {
 }
 
 /**
+ * True when a `filter[name]` query came back with records that do not match
+ * the name - IT Glue silently ignored the filter. Observed for documents: with
+ * `filter[document_folder_id]=null` (the folder-inclusive listing) IT Glue
+ * returns every document in the organization regardless of `filter[name]`.
+ * An honoured exact-match filter only returns records whose name equals the
+ * filter, so any record whose name is not equal to it (case-insensitively,
+ * ignoring surrounding spaces) proves the filter was dropped. Equality rather
+ * than "contains" matters: an unfiltered page can easily hold only names that
+ * contain the text, but practically never only names that equal it. Records
+ * without a string name are ignored.
+ */
+export function nameFilterWasIgnored(items: unknown[], name: string): boolean {
+  const needle = name.trim().toLowerCase();
+  return items.some((item) => {
+    const itemName = (item as { name?: unknown } | null)?.name;
+    return typeof itemName === "string" && itemName.trim().toLowerCase() !== needle;
+  });
+}
+
+/**
  * Client-side "contains" search for a resource whose IT Glue `filter[name]`
  * is exact-match only.
  *
@@ -925,7 +945,8 @@ export interface NameFallbackResult {
  * NAME_FALLBACK_MAX_PAGES is reached (`capped: true` in the latter case — the
  * result may be incomplete). The caller's requested page is then sliced out
  * of the accumulated matches, so pagination behaves the same as any other
- * search result from the tool's perspective.
+ * search result from the tool's perspective. Callers also use it when
+ * {@link nameFilterWasIgnored} shows IT Glue dropped the name filter.
  */
 export async function searchByNameWithFallback(
   fetchPage: (page: {
@@ -1567,21 +1588,23 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       },
       {
         name: "get_document",
-        description: "Get a specific document by ID from IT Glue",
+        description:
+          "Get a specific document by ID from IT Glue, including its sections, its organization (organizationId and organizationName), folder and published dates. organization_id is optional: without it the document is read by ID alone (GET /documents/:id); with it, through the organization (GET /organizations/:organization_id/relationships/documents/:id). Both return the same fields.",
         _meta: DOCUMENT_CARD_META,
         inputSchema: {
           type: "object",
           properties: {
             organization_id: {
               type: "number",
-              description: "Organization ID that owns the document",
+              description:
+                "Optional. Organization ID that owns the document. Leave it out when only the document ID is known.",
             },
             id: {
               type: "string",
               description: "The document ID",
             },
           },
-          required: ["organization_id", "id"],
+          required: ["id"],
         },
       },
       {
@@ -2598,9 +2621,45 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           // The query above is the cheap, correct path whenever the caller
           // already has the exact name; only when it comes back empty do we
           // fall back to a broader listing matched client-side as a
-          // substring (see searchByNameWithFallback).
+          // substring (see searchByNameWithFallback). It also runs when IT
+          // Glue ignored the filter: with filter[document_folder_id]=null it
+          // returns every document regardless of filter[name], which used to
+          // be passed back as if it were the search result.
+          //
+          // The choice between IT Glue's own paging and the fallback's paging
+          // is made from PAGE 1 for every page of the same search, so paging
+          // through results never mixes the two (a later unfiltered vendor page
+          // can happen to contain only matches, which would otherwise switch
+          // domains mid-search and repeat or skip documents). Page 1 decides
+          // from its own response (one request for an honoured exact match);
+          // a later page fetches page 1 once more. "Honoured" means every name
+          // EQUALS the filter (an exact match is all IT Glue returns when it
+          // applies it), and a non-equal name on either page means ignored, so
+          // a known non-matching document is never passed through.
           let nameNote: string | null = null;
-          if (docName && result.data.length === 0) {
+          let useNameFallback = false;
+          if (docName) {
+            let decider = result.data;
+            let requestedPageIgnored = false;
+            if (page.number > 1) {
+              requestedPageIgnored = nameFilterWasIgnored(result.data, docName);
+              const probeParams = { ...params, page: { size: page.size, number: 1 } };
+              const probe = args?.document_folder_id
+                ? await client.request<unknown>(
+                    `/organizations/${args.organization_id}/relationships/documents`,
+                    probeParams
+                  )
+                : (await requestDocumentsWithFolderDefault(
+                    client,
+                    args.organization_id as number | string,
+                    probeParams
+                  )).result;
+              decider = probe.data;
+            }
+            useNameFallback =
+              decider.length === 0 || nameFilterWasIgnored(decider, docName) || requestedPageIgnored;
+          }
+          if (useNameFallback && docName) {
             // Each fallback page re-negotiates the folder filter independently
             // (see requestDocumentsWithFolderDefault) — capture every page's
             // attempt so the scope note below describes what actually
@@ -2668,30 +2727,52 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case "get_document": {
-        if (!args?.organization_id || !args?.id) {
+        // organization_id is optional: IT Glue serves the same document
+        // (sections, organization-id and organization-name included) at
+        // GET /documents/:id, and only the nested route needs the organization.
+        // Both IDs go into the URL path, so each must be a positive integer.
+        const documentId = positiveInteger(args?.id);
+        if (documentId === undefined) {
           return {
-            content: [{ type: "text", text: "Error: organization_id and id are required" }],
+            content: [{ type: "text", text: "Error: id is required and must be a positive integer" }],
             isError: true,
           };
         }
-        const doc = await client.get<Record<string, unknown>>(
-          `/organizations/${args.organization_id}/relationships/documents/${args.id}`
-        );
+        let docPath = `/documents/${documentId}`;
+        if (args?.organization_id !== undefined && args?.organization_id !== null) {
+          const organizationId = positiveInteger(args.organization_id);
+          if (organizationId === undefined) {
+            return {
+              content: [{ type: "text", text: "Error: organization_id must be a positive integer when given" }],
+              isError: true,
+            };
+          }
+          docPath = `/organizations/${organizationId}/relationships${docPath}`;
+        }
+        const doc = await client.get<Record<string, unknown>>(docPath);
         const payload: Record<string, unknown> = { ...doc };
+
+        // The model-facing text carries the document record itself: clients
+        // such as Claude read `content`, not `structuredContent`, so a
+        // title-only summary left them without the document. It is built
+        // before _card is attached, which is a UI-only preview of the same
+        // sections. When IT Glue doesn't embed the body, say where it is.
+        const docName =
+          typeof payload.name === "string" ? payload.name : `document ${documentId}`;
+        const sectionsHint = Array.isArray(payload.content)
+          ? ""
+          : "\nThe body isn't embedded in this record; call list_document_sections to read it.";
+        const text =
+          `Retrieved document "${docName}".${sectionsHint}\n\n` + JSON.stringify(payload, null, 2);
 
         // MCP Apps: attach the normalized card payload the ui:// document
         // card renders from. Best-effort — a null card just means no UI
-        // surface, and the model-visible payload is otherwise unchanged.
+        // surface. structuredContent (SEP-1865) carries the payload with _card.
         const card = await buildDocumentCard(payload, client);
         if (card) payload._card = card;
 
-        // MCP Apps (SEP-1865): the model-facing content is a short text
-        // summary; the full JSON payload (including _card) lives in
-        // structuredContent so it isn't duplicated into the LLM context.
-        const docName =
-          typeof payload.name === "string" ? payload.name : `document ${args.id}`;
         return {
-          content: [{ type: "text", text: `Retrieved document "${docName}".` }],
+          content: [{ type: "text", text }],
           structuredContent: payload,
         };
       }
