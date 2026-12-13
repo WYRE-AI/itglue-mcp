@@ -2,6 +2,8 @@
 
 ### Changed
 
+- **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #136.
+
 - **`get_document` no longer needs `organization_id`.** Without it the document is read with
   IT Glue's `GET /documents/:id`, which returns the same fields as the nested route (name,
   `organizationId` and `organizationName`, folder, sections and published dates), so a caller
