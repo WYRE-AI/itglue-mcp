@@ -797,7 +797,10 @@ describe("Tool Handler Integration", () => {
         retryAfterSeconds,
       });
       await expect(result).rejects.toThrow("Document 23350960 was created");
-      await expect(result).rejects.toThrow("create_document_section using document_id 23350960");
+      await expect(result).rejects.toThrow("Do not call create_document again");
+      await expect(result).rejects.toThrow(
+        /First check the document's sections with list_document_sections using document_id 23350960\. Call create_document_section only if the content is absent\./,
+      );
       await expect(result).rejects.toThrow(`(${status})`);
       if (retryAfterSeconds !== undefined) {
         await expect(result).rejects.toThrow(`Try again in ${retryAfterSeconds} s.`);
@@ -827,6 +830,8 @@ describe("Tool Handler Integration", () => {
       });
       await expect(result.catch((error: DocumentSectionCreateError) => error.cause)).resolves.toBe(cause);
       await expect(result).rejects.toThrow("Document 23350960 was created");
+      await expect(result).rejects.toThrow("TypeError: fetch failed");
+      await expect(result).rejects.toThrow("The section write outcome may be unknown");
       await expect(result).rejects.not.toThrow("test-api-key");
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
