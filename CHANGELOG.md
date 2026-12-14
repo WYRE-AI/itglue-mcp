@@ -13,6 +13,13 @@
 
 ### Fixed
 
+- **`create_document` no longer invites a duplicate when its content section fails.** The tool
+  POSTs the document first and the content section second. If the section POST fails, including
+  a 429 or a 503 with `Retry-After`, the write is never retried. The error now names the created
+  document's ID, preserves the original error class name and any HTTP status, and directs callers
+  to add the content with `create_document_section` on that ID. Calling `create_document` again
+  would create a duplicate.
+
 - **`get_document` showed the assistant only the document's title.** Since the SEP-1865
   content/structuredContent split, its text content was `Retrieved document "<name>".` and the
   document itself sat only in `structuredContent`, which assistants such as Claude don't read. This

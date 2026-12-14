@@ -27,6 +27,7 @@ import {
   createClient,
   MAX_PAGE_SIZE,
   createDocumentWithContent,
+  DocumentSectionCreateError,
   createMcpServer,
   folderedDocumentsIncludedNote,
   getCredentialsFromEnv,
@@ -93,10 +94,11 @@ function createMockResponse(body: unknown, status = 200) {
 }
 
 // Helper to create an error fetch response
-function createErrorResponse(status: number, body: string) {
+function createErrorResponse(status: number, body: string, headers = new Headers()) {
   return Promise.resolve({
     ok: false,
     status,
+    headers,
     json: () => Promise.resolve({}),
     text: () => Promise.resolve(body),
   });
@@ -765,6 +767,84 @@ describe("Tool Handler Integration", () => {
     function newClient(): ITGlueClient {
       return new ITGlueClient({ apiKey: "test-api-key", region: "us" });
     }
+
+    it.each([
+      { status: 429, retryAfterSeconds: 30, causeName: "ITGlueRateLimitError" },
+      { status: 503, retryAfterSeconds: 120, causeName: "Error" },
+      { status: 500, retryAfterSeconds: undefined, causeName: "Error" },
+    ])("reports the created document when its section POST returns $status", async ({
+      status, retryAfterSeconds, causeName,
+    }) => {
+      const headers = new Headers(retryAfterSeconds === undefined
+        ? {}
+        : { "Retry-After": String(retryAfterSeconds) });
+      mockFetch
+        .mockResolvedValueOnce(createMockResponse({ data: { id: "23350960" } }))
+        .mockResolvedValueOnce(createErrorResponse(status, "Section failed", headers));
+
+      const result = createDocumentWithContent(newClient(), {
+        organization_id: 1,
+        name: "Doc",
+        content: "<p>x</p>",
+      });
+
+      await expect(result).rejects.toBeInstanceOf(DocumentSectionCreateError);
+      await expect(result).rejects.toMatchObject({
+        name: "DocumentSectionCreateError",
+        documentId: "23350960",
+        causeName,
+        status,
+        retryAfterSeconds,
+      });
+      await expect(result).rejects.toThrow("Document 23350960 was created");
+      await expect(result).rejects.toThrow("create_document_section using document_id 23350960");
+      await expect(result).rejects.toThrow(`(${status})`);
+      if (retryAfterSeconds !== undefined) {
+        await expect(result).rejects.toThrow(`Try again in ${retryAfterSeconds} s.`);
+      }
+      await expect(result).rejects.not.toThrow("test-api-key");
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves the original cause when the section fetch rejects", async () => {
+      const cause = new TypeError("fetch failed");
+      mockFetch
+        .mockResolvedValueOnce(createMockResponse({ data: { id: "23350960" } }))
+        .mockRejectedValueOnce(cause);
+
+      const result = createDocumentWithContent(newClient(), {
+        organization_id: 1,
+        name: "Doc",
+        content: "<p>x</p>",
+      });
+
+      await expect(result).rejects.toBeInstanceOf(DocumentSectionCreateError);
+      await expect(result).rejects.toMatchObject({
+        documentId: "23350960",
+        causeName: "TypeError",
+        status: undefined,
+        retryAfterSeconds: undefined,
+      });
+      await expect(result.catch((error: DocumentSectionCreateError) => error.cause)).resolves.toBe(cause);
+      await expect(result).rejects.toThrow("Document 23350960 was created");
+      await expect(result).rejects.not.toThrow("test-api-key");
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("propagates the original error when the document POST fails", async () => {
+      mockFetch.mockResolvedValueOnce(createErrorResponse(500, "Document failed"));
+
+      const result = createDocumentWithContent(newClient(), {
+        organization_id: 1,
+        name: "Doc",
+        content: "<p>x</p>",
+      });
+
+      await expect(result).rejects.toThrow("IT Glue API error (500): Document failed");
+      await expect(result).rejects.not.toBeInstanceOf(DocumentSectionCreateError);
+      await expect(result).rejects.not.toThrow("test-api-key");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
 
     it("POSTs only the document when content is omitted", async () => {
       mockFetch.mockResolvedValueOnce(createMockResponse({
