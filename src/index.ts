@@ -145,6 +145,7 @@ export {
   buildUserMetricsDateFilter,
   USER_METRIC_SORT_FIELDS,
   createDocumentWithContent,
+  DocumentSectionCreateError,
   documentBodyOmittedNote,
   folderedDocumentsIncludedNote,
   listDocumentFoldersViaApiKey,

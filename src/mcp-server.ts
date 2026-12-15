@@ -520,6 +520,39 @@ export class ITGlueClient {
 }
 
 /**
+ * Thrown when the document POST succeeds and the content section POST fails.
+ * The documentId confirms the document exists. The section may still have been saved.
+ * status and retryAfterSeconds are undefined when the cause lacks the respective details.
+ */
+export class DocumentSectionCreateError extends Error {
+  declare readonly cause: unknown;
+  readonly causeName: string;
+  readonly status: number | undefined;
+  readonly retryAfterSeconds: number | undefined;
+
+  constructor(readonly documentId: string, cause: unknown) {
+    const causeName = cause instanceof Error ? cause.name : "Error";
+    const message = cause instanceof Error ? cause.message : String(cause);
+    super(
+      `Document ${documentId} was created in IT Glue, but adding its content section failed: ${causeName}: ${message}. ` +
+        "Do not call create_document again; that would create a duplicate document. " +
+        "The section write outcome may be unknown. " +
+        `First check the document's sections with list_document_sections using document_id ${documentId}. ` +
+        "Call create_document_section only if the content is absent.",
+      { cause }
+    );
+    this.name = "DocumentSectionCreateError";
+    this.causeName = causeName;
+    const status = /IT Glue API error \((\d{3})\)/.exec(message);
+    this.status = status ? Number(status[1]) : undefined;
+    const retryAfter = /Try again in (\d+) s\./.exec(message);
+    this.retryAfterSeconds = cause instanceof ITGlueRateLimitError
+      ? cause.retryAfterSeconds
+      : retryAfter ? Number(retryAfter[1]) : undefined;
+  }
+}
+
+/**
  * Create a document *with* its body content.
  *
  * IT Glue's Documents API accepts but does not persist a top-level `content`
@@ -568,15 +601,19 @@ export async function createDocumentWithContent(
 
   if (args.content !== undefined && args.content !== "") {
     const docId = String(newDoc.id);
-    await client.post(`/documents/${docId}/relationships/sections`, {
-      data: {
-        type: "document-sections",
-        attributes: {
-          resource_type: "Document::Text",
-          content: args.content,
+    try {
+      await client.post(`/documents/${docId}/relationships/sections`, {
+        data: {
+          type: "document-sections",
+          attributes: {
+            resource_type: "Document::Text",
+            content: args.content,
+          },
         },
-      },
-    });
+      });
+    } catch (error) {
+      throw new DocumentSectionCreateError(docId, error);
+    }
   }
 
   return newDoc;
@@ -1654,7 +1691,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
       },
       {
         name: "create_document",
-        description: "Create a new document in IT Glue for an organization. If neither document_folder_id nor skip_folder_prompt is supplied, the user is prompted to pick a folder. Folder enumeration for the name-based picker tries the API key first (works on tenants where IT Glue exposes the Document Folders resource), then a configured JWT; if neither can list folders, the prompt accepts a folder URL, a sibling-document URL, or a numeric folder ID. Pass skip_folder_prompt=true to always create at the organization root without prompting.",
+        description: "Create a new document in IT Glue for an organization. If neither document_folder_id nor skip_folder_prompt is supplied, the user is prompted to pick a folder. Folder enumeration for the name-based picker tries the API key first (works on tenants where IT Glue exposes the Document Folders resource), then a configured JWT; if neither can list folders, the prompt accepts a folder URL, a sibling-document URL, or a numeric folder ID. Pass skip_folder_prompt=true to always create at the organization root without prompting. If adding the content section fails after document creation, the section may already exist. First check with list_document_sections using the document_id from the error. Call create_document_section only if the content is absent. Calling create_document again would create a duplicate document.",
         inputSchema: {
           type: "object",
           properties: {
