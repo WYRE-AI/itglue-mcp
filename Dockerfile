@@ -12,7 +12,8 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-# Drop dev dependencies so they are not copied into the runtime image
+# Drop devDependencies before node_modules is copied into the runtime image,
+# so build, test and release tooling does not ship in production.
 RUN npm prune --omit=dev
 
 FROM node:26-alpine AS runner
