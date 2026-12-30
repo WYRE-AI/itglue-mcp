@@ -31,9 +31,10 @@ or `AUTH_MODE=env` for environment credentials (the image default). Both modes
 require [signed requests](#http-authentication). Set `MCP_HTTP_HOST` and
 `MCP_HTTP_PORT` to override the bind address and port.
 
-The HTTP server refuses to start if the secret is missing or a known placeholder.
+The HTTP server refuses to start if the secret is missing, is a known placeholder,
+or has fewer than 32 characters after trimming whitespace.
 For local development only, `MCP_ALLOW_INSECURE_DEV=1` allows an empty secret and
-restricts the server to loopback. Placeholders still prevent startup.
+restricts the server to loopback. Placeholders and short secrets still prevent startup.
 
 ### Self-hosted Cloudflare Worker (not supported for production)
 
@@ -92,8 +93,8 @@ Copy [`.env.example`](.env.example) and set the variables below. Leave `CONDUIT_
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
 | `MCP_HTTP_HOST` | Bind address when a real `CONDUIT_S2S_SECRET` is set. Unset keeps `0.0.0.0`, the historical container bind. The image and Compose set `0.0.0.0` inside the container. | No |
 | `AUTH_MODE` | `env` (read credentials from environment; image default) or `gateway` (read per-request credentials from HTTP headers; Compose default). Gateway mode never falls back to `ITGLUE_*`. | No |
-| `CONDUIT_S2S_SECRET` | Service-to-service secret for HTTP. The Node process logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `replace-me`, `your-s2s-secret`, and the other example values). Generate one with `openssl rand -hex 32`. Compose will not start without it. The value is never logged. | Yes for HTTP |
-| `MCP_ALLOW_INSECURE_DEV` | Set to exactly `1` only for local development to start Node HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` refuses to start. A known placeholder secret still refuses to start. | No |
+| `CONDUIT_S2S_SECRET` | Service-to-service secret for HTTP. Use at least 32 characters after trimming whitespace. The Node process logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `replace-me`, `your-s2s-secret`, and the other example values). Generate one with `openssl rand -hex 32`. Compose will not start without it. The value is never logged. | Yes for HTTP |
+| `MCP_ALLOW_INSECURE_DEV` | Set to exactly `1` only for local development to start Node HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` refuses to start. Known placeholders and short secrets still prevent startup. | No |
 
 `/health` and `/healthz` stay open and do not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
