@@ -186,6 +186,10 @@ async function startStdioTransport(): Promise<void> {
  * installed by `main`, not here.
  */
 export async function startHttpTransport(): Promise<HttpServer> {
+  const authMode = process.env.AUTH_MODE || "env";
+  if (authMode !== "env" && authMode !== "gateway") {
+    refuseStart('Refusing to start HTTP transport: Invalid AUTH_MODE: expected "env" or "gateway".');
+  }
   const { secret: s2sSecret, insecureDev } = resolveS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
   const host = resolveBindHost(insecureDev);
@@ -194,7 +198,7 @@ export async function startHttpTransport(): Promise<HttpServer> {
     // non-loopback host does not claim the server is starting.
     console.error(INSECURE_DEV_WARNING);
   }
-  const isGatewayMode = process.env.AUTH_MODE === "gateway";
+  const isGatewayMode = authMode === "gateway";
 
   const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     // Only the path is used, so parse against a fixed base rather than the

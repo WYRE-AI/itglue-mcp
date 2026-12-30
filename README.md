@@ -20,8 +20,8 @@ A Model Context Protocol (MCP) server that provides Claude with access to IT Glu
 ### Behind Conduit (supported)
 
 Conduit runs `itglue-mcp` as a container sidecar and calls it through the Conduit gateway.
-The gateway signs every `/mcp` request with `X-Gateway-S2S`. The sidecar receives its
-own `CONDUIT_S2S_SECRET`. This is the supported production path.
+The gateway signs every `/mcp` request with `X-Gateway-S2S`.
+Behind Conduit, `CONDUIT_S2S_SECRET` is the per-vendor key Conduit issues, not a shared master secret. This is the supported production path.
 
 ### Self-hosted Node container (supported, with S2S)
 
@@ -40,7 +40,7 @@ restricts the server to loopback. Placeholders still prevent startup.
 [`wrangler.json`](wrangler.json) points to [`src/worker.ts`](src/worker.ts).
 Set `CONDUIT_S2S_SECRET` as a Worker secret. Every `/mcp` request requires a valid
 `X-Gateway-S2S` header signed with that secret, except for `OPTIONS` preflight.
-A missing or placeholder secret returns 503. A missing, invalid, or expired
+A missing secret, a placeholder, or a secret shorter than 32 characters returns 503. A missing, invalid, or expired
 signature returns 401. The Deploy to Cloudflare button was removed because the
 deployment flow does not prompt for the required secret.
 
@@ -309,7 +309,7 @@ Or with Docker (local stdio):
 For server/cloud deployments, run the server with the HTTP Streamable transport. The Docker image already defaults to `MCP_TRANSPORT=http` on port `8080` and listens on `0.0.0.0` inside the container. Startup refuses to run until `CONDUIT_S2S_SECRET` is a real secret. Publish the port on loopback unless a proxy sits in front. Two endpoints:
 
 - `POST /mcp` — MCP Streamable HTTP endpoint (stateless: a fresh server is created per request). Requires a valid `X-Gateway-S2S` header. See [HTTP authentication](#http-authentication).
-- `GET /health` and `GET /healthz` — unauthenticated health checks that do not read credentials
+- `GET /health` and `GET /healthz` — health checks (no credentials required) that do not read credentials
 
 ### Env mode (single tenant)
 
