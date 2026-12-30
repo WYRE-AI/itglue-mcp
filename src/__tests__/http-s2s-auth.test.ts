@@ -203,8 +203,8 @@ describe("HTTP startup", () => {
     }
   });
 
-  it.each([undefined, "env", "gateway"])("starts with AUTH_MODE=%s", async (mode) => {
-    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+  it.each([undefined, "env", "gateway"])("starts with a 32-character secret and AUTH_MODE=%s", async (mode) => {
+    process.env.CONDUIT_S2S_SECRET = "x".repeat(32);
     if (mode !== undefined) process.env.AUTH_MODE = mode;
     const logs = captureStderr();
     const listenSpy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args) {
@@ -268,6 +268,25 @@ describe("HTTP startup", () => {
         expect(text).not.toContain(`=${placeholder}`);
         expect(text).not.toContain(`"${placeholder}"`);
         expect(text).not.toContain("SECURITY WARNING");
+      } finally {
+        logs.restore();
+      }
+    },
+  );
+
+  it.each([undefined, "1"])(
+    "refuses a 31-character trimmed secret with MCP_ALLOW_INSECURE_DEV=%s",
+    async (dev) => {
+      const secret = "x".repeat(31);
+      process.env.CONDUIT_S2S_SECRET = dev ? ` ${secret} ` : secret;
+      if (dev) process.env.MCP_ALLOW_INSECURE_DEV = dev;
+      const logs = captureStderr();
+      const exit = exitSpy();
+      try {
+        await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(logs.text()).toContain("CONDUIT_S2S_SECRET is shorter than 32 characters");
+        expect(logs.text()).not.toContain(secret);
       } finally {
         logs.restore();
       }
