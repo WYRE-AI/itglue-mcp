@@ -10,7 +10,11 @@
  * IT Glue is called directly over the global `fetch` API (no vendor SDK), so
  * the server runs natively on the Workers runtime.
  *
- * Credentials are resolved per request, in order:
+ * Every /mcp request except OPTIONS preflight requires X-Gateway-S2S signed
+ * with CONDUIT_S2S_SECRET, regardless of AUTH_MODE. For local development only,
+ * MCP_ALLOW_INSECURE_DEV=1 permits an empty secret. Placeholders always fail.
+ *
+ * IT Glue credentials are resolved per request according to AUTH_MODE:
  * 1. Gateway headers (when AUTH_MODE=gateway):
  *    - X-ITGlue-API-Key (or X-API-Key)
  *    - X-ITGlue-JWT
@@ -22,8 +26,8 @@
  *    - ITGLUE_REGION (optional)
  *    - ITGLUE_BASE_URL (optional)
  *
- * `tools/list` and `initialize` work without credentials; only `tools/call`
- * requires them.
+ * In env mode, `tools/list` and `initialize` work without IT Glue credentials.
+ * Gateway mode requires IT Glue credentials on every signed MCP request.
  */
 
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -32,6 +36,7 @@ import {
   type GatewayCredentials,
   type ITGlueRegion,
 } from "./mcp-server.js";
+import { S2S_HEADER, verifyS2sHeader } from "./s2s-verify.js";
 import { runWithServerRef } from "./utils/server-ref.js";
 
 export interface Env {
@@ -41,27 +46,53 @@ export interface Env {
   ITGLUE_REGION?: string;
   ITGLUE_BASE_URL?: string;
   AUTH_MODE?: string;
+  CONDUIT_S2S_SECRET?: string;
+  MCP_ALLOW_INSECURE_DEV?: string;
+  CORS_ALLOWED_ORIGINS?: string;
   LOG_LEVEL?: string;
 }
 
+// Match the Node HTTP entry in src/index.ts.
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  "replace-with-a-real-secret",
+  "your-s2s-secret",
+  "your-secret",
+  "changeme",
+  "change-me",
+  "placeholder",
+  "secret",
+  "example",
+  "replace-me",
+  "s2s-secret",
+]);
+
 const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
-    "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, X-ITGlue-API-Key, X-API-Key, X-ITGlue-JWT, X-ITGlue-Region, X-ITGlue-Base-URL",
+    "Content-Type, Accept, Authorization, X-Gateway-S2S, Mcp-Session-Id, MCP-Protocol-Version, X-ITGlue-API-Key, X-API-Key, X-ITGlue-JWT, X-ITGlue-Region, X-ITGlue-Base-URL",
   "Access-Control-Expose-Headers": "Mcp-Session-Id",
 };
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+    headers: { "Content-Type": "application/json" },
   });
 }
 
-function withCors(res: Response): Response {
+function withCors(res: Response, request: Request, env: Env): Response {
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
+  headers.delete("Access-Control-Allow-Origin");
+  const origin = request.headers.get("Origin");
+  if (
+    origin &&
+    origin !== "*" &&
+    env.CORS_ALLOWED_ORIGINS?.split(",").some((entry) => entry.trim() === origin)
+  ) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.append("Vary", "Origin");
+  }
   return new Response(res.body, {
     status: res.status,
     statusText: res.statusText,
@@ -71,85 +102,105 @@ function withCors(res: Response): Response {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
+    return withCors(await handleRequest(request, env), request, env);
+  },
+};
 
-    // CORS preflight
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  // CORS preflight
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204 });
+  }
+
+  // Keep liveness probes open.
+  if (url.pathname === "/health" || url.pathname === "/healthz") {
+    return json({ status: "ok" });
+  }
+
+  if (url.pathname === "/mcp") {
+    const secret = env.CONDUIT_S2S_SECRET?.trim() ?? "";
+    if (
+      KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase()) ||
+      (!secret && env.MCP_ALLOW_INSECURE_DEV !== "1")
+    ) {
+      return json({ error: "CONDUIT_S2S_SECRET is not configured with a real secret." }, 503);
+    }
+    if (secret && !verifyS2sHeader(request.headers.get(S2S_HEADER) ?? undefined, secret)) {
+      return json(
+        {
+          error:
+            "Missing or invalid X-Gateway-S2S header: this endpoint only accepts requests signed by the gateway.",
+        },
+        401
+      );
     }
 
-    // Shallow, unauthenticated liveness probe.
-    if (url.pathname === "/health" || url.pathname === "/healthz") {
-      return json({ status: "ok" });
-    }
+    const isGatewayMode = (env.AUTH_MODE ?? "env") === "gateway";
 
-    if (url.pathname === "/mcp") {
-      const isGatewayMode = (env.AUTH_MODE ?? "env") === "gateway";
+    let credOverrides: GatewayCredentials | undefined;
+    if (isGatewayMode) {
+      const h = (name: string) => request.headers.get(name) ?? undefined;
+      const apiKey = h("x-itglue-api-key") || h("x-api-key");
+      const jwt = h("x-itglue-jwt");
 
-      let credOverrides: GatewayCredentials | undefined;
-      if (isGatewayMode) {
-        const h = (name: string) => request.headers.get(name) ?? undefined;
-        const apiKey = h("x-itglue-api-key") || h("x-api-key");
-        const jwt = h("x-itglue-jwt");
+      if (!apiKey && !jwt) {
+        return json(
+          {
+            error: "Missing credentials",
+            message:
+              "Gateway mode requires X-ITGlue-API-Key or X-ITGlue-JWT header",
+            required: ["X-ITGlue-API-Key OR X-ITGlue-JWT"],
+            optional: ["X-ITGlue-Region", "X-ITGlue-Base-URL"],
+          },
+          401
+        );
+      }
 
-        if (!apiKey && !jwt) {
-          return json(
-            {
-              error: "Missing credentials",
-              message:
-                "Gateway mode requires X-ITGlue-API-Key or X-ITGlue-JWT header",
-              required: ["X-ITGlue-API-Key OR X-ITGlue-JWT"],
-              optional: ["X-ITGlue-Region", "X-ITGlue-Base-URL"],
-            },
-            401
-          );
-        }
-
+      credOverrides = {
+        apiKey,
+        jwt,
+        region: (h("x-itglue-region") || "us") as ITGlueRegion,
+        baseUrl: h("x-itglue-base-url"),
+      };
+    } else {
+      // env mode: build credentials from Worker secrets if present.
+      // (Absent creds are fine — tools/list still works, tools/call errors.)
+      const apiKey = env.ITGLUE_API_KEY || env.X_API_KEY;
+      const jwt = env.ITGLUE_JWT;
+      if (apiKey || jwt) {
         credOverrides = {
           apiKey,
           jwt,
-          region: (h("x-itglue-region") || "us") as ITGlueRegion,
-          baseUrl: h("x-itglue-base-url"),
+          region: (env.ITGLUE_REGION || "us") as ITGlueRegion,
+          baseUrl: env.ITGLUE_BASE_URL,
         };
-      } else {
-        // env mode: build credentials from Worker secrets if present.
-        // (Absent creds are fine — tools/list still works, tools/call errors.)
-        const apiKey = env.ITGLUE_API_KEY || env.X_API_KEY;
-        const jwt = env.ITGLUE_JWT;
-        if (apiKey || jwt) {
-          credOverrides = {
-            apiKey,
-            jwt,
-            region: (env.ITGLUE_REGION || "us") as ITGlueRegion,
-            baseUrl: env.ITGLUE_BASE_URL,
-          };
-        }
       }
-
-      // Fresh server + transport per request (stateless). The server is
-      // bound to the per-request async context (not a module-level
-      // global) so elicitation helpers resolve *this* request's server
-      // even after await gaps, and never a concurrent request's — see
-      // utils/server-ref.ts.
-      const server = createMcpServer(credOverrides);
-      const transport = new WebStandardStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-
-      return runWithServerRef(server, async () => {
-        await server.connect(transport);
-
-        try {
-          const response = await transport.handleRequest(request);
-          return withCors(response);
-        } finally {
-          await transport.close();
-          await server.close();
-        }
-      });
     }
 
-    return json({ error: "Not found", endpoints: ["/mcp", "/health"] }, 404);
-  },
-};
+    // Fresh server + transport per request (stateless). The server is
+    // bound to the per-request async context (not a module-level
+    // global) so elicitation helpers resolve *this* request's server
+    // even after await gaps, and never a concurrent request's — see
+    // utils/server-ref.ts.
+    const server = createMcpServer(credOverrides);
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    return runWithServerRef(server, async () => {
+      await server.connect(transport);
+
+      try {
+        return await transport.handleRequest(request);
+      } finally {
+        await transport.close();
+        await server.close();
+      }
+    });
+  }
+
+  return json({ error: "Not found", endpoints: ["/mcp", "/health"] }, 404);
+}

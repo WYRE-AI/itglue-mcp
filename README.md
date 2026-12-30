@@ -6,18 +6,55 @@ A Model Context Protocol (MCP) server that provides Claude with access to IT Glu
 
 [![Deploy to DO](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/WYRE-AI/itglue-mcp/tree/main)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/WYRE-AI/itglue-mcp)
-
 > [!NOTE]
 > Unlike the other Wyre MCP servers, this one talks to the IT Glue API directly and
 > has **no private `@wyre-ai/*` runtime dependency**, so the one-click build
 > does not need a GitHub Packages token — the cloud builder's `npm ci` only pulls
 > public packages. (A `read:packages` token is only needed to install the published
 > `@wyre-ai/itglue-mcp` package itself; see [Installation](#installation).)
-> The DigitalOcean target builds the full Docker image and runs the complete MCP
-> server over HTTP and is the recommended path; this repo does not ship a Workers
-> entrypoint (`src/worker.ts`), so prefer DigitalOcean or the prebuilt container
-> image (`ghcr.io/wyre-ai/itglue-mcp`).
+> The DigitalOcean target builds the full Docker image and runs the MCP server
+> over HTTP. Configure `CONDUIT_S2S_SECRET` before starting the container.
+
+## Deployment models
+
+### Behind Conduit (supported)
+
+Conduit runs `itglue-mcp` as a container sidecar and calls it through the Conduit gateway.
+The gateway signs every `/mcp` request with `X-Gateway-S2S`. The sidecar receives its
+own `CONDUIT_S2S_SECRET`. This is the supported production path.
+
+### Self-hosted Node container (supported, with S2S)
+
+Set `MCP_TRANSPORT=http` and provide a real `CONDUIT_S2S_SECRET` (generate one with
+`openssl rand -hex 32`). Choose `AUTH_MODE=gateway` for per-request IT Glue credentials
+or `AUTH_MODE=env` for environment credentials (the image default). Both modes
+require [signed requests](#http-authentication). Set `MCP_HTTP_HOST` and
+`MCP_HTTP_PORT` to override the bind address and port.
+
+The HTTP server refuses to start if the secret is missing or a known placeholder.
+For local development only, `MCP_ALLOW_INSECURE_DEV=1` allows an empty secret and
+restricts the server to loopback. Placeholders still prevent startup.
+
+### Self-hosted Cloudflare Worker (not supported for production)
+
+[`wrangler.json`](wrangler.json) points to [`src/worker.ts`](src/worker.ts).
+Set `CONDUIT_S2S_SECRET` as a Worker secret. Every `/mcp` request requires a valid
+`X-Gateway-S2S` header signed with that secret, except for `OPTIONS` preflight.
+A missing or placeholder secret returns 503. A missing, invalid, or expired
+signature returns 401. The Deploy to Cloudflare button was removed because the
+deployment flow does not prompt for the required secret.
+
+- `AUTH_MODE` defaults to `env`. Set `ITGLUE_API_KEY` (or `X_API_KEY`) and optionally
+  `ITGLUE_JWT`, `ITGLUE_REGION`, and `ITGLUE_BASE_URL`. In `gateway` mode, supply
+  [IT Glue credentials in headers](#http-authentication).
+- `CORS_ALLOWED_ORIGINS` accepts a comma-separated list of exact origins.
+  By default the Worker sends no `Access-Control-Allow-Origin` header.
+- `MCP_ALLOW_INSECURE_DEV=1` permits unsigned requests only when the secret is
+  empty and is for local development only. The Worker does not enforce a loopback bind.
+
+### Durable Objects
+
+This repo does not ship a Durable Object entry.
 
 ## Installation
 
@@ -55,10 +92,10 @@ Copy [`.env.example`](.env.example) and set the variables below. Leave `CONDUIT_
 | `MCP_HTTP_PORT` | Port for HTTP transport (default: `8080`) | No |
 | `MCP_HTTP_HOST` | Bind address when a real `CONDUIT_S2S_SECRET` is set. Unset keeps `0.0.0.0`, the historical container bind. The image and Compose set `0.0.0.0` inside the container. | No |
 | `AUTH_MODE` | `env` (read credentials from environment; image default) or `gateway` (read per-request credentials from HTTP headers; Compose default). Gateway mode never falls back to `ITGLUE_*`. | No |
-| `CONDUIT_S2S_SECRET` | Service-to-service secret for HTTP. The process logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `replace-me`, `your-s2s-secret`, and the other example values). Generate one with `openssl rand -hex 32`. Compose will not start without it. The value is never logged. | Yes for HTTP |
-| `MCP_ALLOW_INSECURE_DEV` | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` refuses to start. A known placeholder secret still refuses to start. | No |
+| `CONDUIT_S2S_SECRET` | Service-to-service secret for HTTP. The Node process logs an error and exits non-zero when this is empty or a known placeholder (`changeme`, `secret`, `replace-me`, `your-s2s-secret`, and the other example values). Generate one with `openssl rand -hex 32`. Compose will not start without it. The value is never logged. | Yes for HTTP |
+| `MCP_ALLOW_INSECURE_DEV` | Set to exactly `1` only for local development to start Node HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` refuses to start. A known placeholder secret still refuses to start. | No |
 
-`/health` and `/healthz` stay unauthenticated and do not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
+`/health` and `/healthz` stay open and do not read credentials. The stdio transport does not use `CONDUIT_S2S_SECRET`.
 
 When `AUTH_MODE=gateway`, the MCP Gateway injects credentials per request via HTTP headers instead of environment variables. See [HTTP authentication](#http-authentication) and [Remote Deployment](#remote-deployment-http-streamable).
 
