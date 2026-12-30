@@ -10,13 +10,13 @@
  */
 
 import { createHmac } from "node:crypto";
-import { request as httpRequest, type Server } from "node:http";
+import { request as httpRequest, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { startHttpTransport } from "../index.js";
 
-const S2S_SECRET = "s2s-do-not-log-7f3a";
+const S2S_SECRET = "s2s-do-not-log-7f3a-for-local-tests";
 const ENV_API_KEY = "env-api-key-must-not-be-used";
 const ENV_JWT = "env-jwt-must-not-be-used";
 const HEADER_API_KEY = "header-api-key-ITG.do-not-log";
@@ -189,6 +189,38 @@ afterEach(async () => {
 });
 
 describe("HTTP startup", () => {
+  it.each(["gatway", "basic"])("refuses to start with AUTH_MODE=%s", async (mode) => {
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    process.env.AUTH_MODE = mode;
+    const logs = captureStderr();
+    const exit = exitSpy();
+    try {
+      await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(logs.text()).toContain('Invalid AUTH_MODE: expected "env" or "gateway".');
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it.each([undefined, "env", "gateway"])("starts with AUTH_MODE=%s", async (mode) => {
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    if (mode !== undefined) process.env.AUTH_MODE = mode;
+    const logs = captureStderr();
+    const listenSpy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args) {
+      const callback = args.at(-1);
+      if (typeof callback === "function") callback();
+      return this;
+    });
+    try {
+      await startHttpTransport();
+      expect(listenSpy).toHaveBeenCalledOnce();
+      expect(logs.text()).toContain(`Authentication mode: ${mode ?? "env"} (`);
+    } finally {
+      logs.restore();
+    }
+  });
+
   it("refuses to start when CONDUIT_S2S_SECRET is empty", async () => {
     const logs = captureStderr();
     const exit = exitSpy();
